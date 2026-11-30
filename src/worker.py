@@ -4,7 +4,7 @@ worker.py: Worker que procesa Jobs de evaluación de forma asincrónica
 Flujo:
 1. Lee jobs pendientes de la DB
 2. Marca como "evaluating"
-3. Ejecuta judge_v2 (en Docker si está disponible, sino local)
+3. Ejecuta cada job en un contenedor Docker efímero
 4. Guarda resultado en DB (Run + completion si AC)
 5. Marca como "completed" o "failed"
 """
@@ -19,6 +19,9 @@ import shutil
 import subprocess
 import tempfile
 import zipfile
+import uuid
+import re
+import struct
 from datetime import datetime
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -267,14 +270,8 @@ def _submission_preview_text(raw_code: str) -> str:
         return (raw_code or "")[:1000]
 
 
-def evaluate_job_submission(job_id: int, user_id: int, exercise_id: int, code: str, db: sessionmaker, timeout: int = 5):
-    tests_obj = _build_tests_obj(db, exercise_id)
-    if not tests_obj.get("tests"):
-        return {"error": "No test cases found", "verdict": "CE"}
-
+def _evaluate_submission_payload(payload: dict, tests_obj: dict, timeout: int = 5) -> dict:
     try:
-        payload = _parse_submission_payload(code)
-
         if payload.get("format") == "plain_c":
             source = payload.get("code_text") or ""
             result = judge_v2.run_and_evaluate_all_tests(source, tests_obj, timeout=timeout)
@@ -329,7 +326,6 @@ def evaluate_job_submission(job_id: int, user_id: int, exercise_id: int, code: s
                 return result
 
         return {"error": "Unsupported submission format", "verdict": "CE"}
-
     except (ValueError, zipfile.BadZipFile, subprocess.TimeoutExpired) as exc:
         return {
             "verdict": "CE",
@@ -340,6 +336,174 @@ def evaluate_job_submission(job_id: int, user_id: int, exercise_id: int, code: s
         }
     except Exception as exc:
         return {"error": f"Execution failed: {exc}", "verdict": "RTE"}
+
+
+def _serialize_submission_payload(payload: dict) -> dict:
+    if payload.get("format") == "plain_c":
+        return {"format": "plain_c", "code_text": payload.get("code_text") or ""}
+    if payload.get("format") == "zip_makefile":
+        return {
+            "format": "zip_makefile",
+            "filename": payload.get("filename") or "submission.zip",
+            "zip_b64": base64.b64encode(payload.get("zip_bytes") or b"").decode("ascii"),
+        }
+    raise ValueError("Unsupported submission format")
+
+
+def _run_submission_in_docker(payload: dict, tests_obj: dict, timeout: int) -> dict:
+    memory_limit = os.getenv("JUDGE_DOCKER_MEMORY", "512m").strip()
+    cpu_limit = os.getenv("JUDGE_DOCKER_CPUS", "1").strip()
+    pids_limit = os.getenv("JUDGE_DOCKER_PIDS_LIMIT", "64").strip()
+    image = os.getenv("JUDGE_EXECUTION_IMAGE", "jutge-runtime:latest").strip()
+    if not re.fullmatch(r"[1-9][0-9]*(?:[kKmMgG])?", memory_limit):
+        return {"error": "Invalid JUDGE_DOCKER_MEMORY configuration", "verdict": "RTE"}
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", cpu_limit) or float(cpu_limit) <= 0:
+        return {"error": "Invalid JUDGE_DOCKER_CPUS configuration", "verdict": "RTE"}
+    if not pids_limit.isdigit() or int(pids_limit) < 16:
+        return {"error": "Invalid JUDGE_DOCKER_PIDS_LIMIT configuration", "verdict": "RTE"}
+    if not image:
+        return {"error": "JUDGE_EXECUTION_IMAGE is empty", "verdict": "RTE"}
+
+    container_name = f"jutge-job-{uuid.uuid4().hex}"
+    request_payload = {
+        "submission": _serialize_submission_payload(payload),
+        "tests": tests_obj,
+        "timeout": int(timeout),
+    }
+    encoded_payload = json.dumps(request_payload, ensure_ascii=False).encode("utf-8")
+    if len(encoded_payload) > 32 * 1024 * 1024:
+        return {"verdict": "CE", "passed_all": False, "results": [], "compile_error": "Evaluation payload exceeds 32 MiB", "duration_ms": 0}
+    test_count = max(1, len(tests_obj.get("tests", [])))
+    maximum_job_seconds = int(os.getenv("JUDGE_DOCKER_JOB_TIMEOUT", "300"))
+    job_timeout = min(maximum_job_seconds, max(timeout + 15, test_count * (timeout + 2) + 15))
+    container = None
+    client = None
+    stage = "create Docker client"
+    try:
+        import docker
+        from requests.exceptions import ConnectionError as DockerConnectionError, ReadTimeout
+
+        client = docker.from_env(timeout=job_timeout + 15)
+        stage = "create job container"
+        container = client.containers.create(
+            image=image,
+            command=["python3", "/judge/src/judge_container_runner.py", "--job-stdin"],
+            name=container_name,
+            stdin_open=True,
+            tty=False,
+            detach=True,
+            mem_limit=memory_limit,
+            memswap_limit=memory_limit,
+            nano_cpus=int(float(cpu_limit) * 1_000_000_000),
+            pids_limit=int(pids_limit),
+            network_disabled=True,
+            read_only=True,
+            tmpfs={"/tmp": "rw,exec,nosuid,size=64m,mode=1777"},
+            cap_drop=["ALL"],
+            security_opt=["no-new-privileges"],
+            user="65534:65534",
+            working_dir="/judge",
+            environment={
+                "PYTHONDONTWRITEBYTECODE": "1",
+                "DATABASE_URL": "sqlite://",
+            },
+            labels={"org.jutge.job": "true"},
+        )
+        stage = "start job container"
+        container.start()
+        stage = "attach job stdin"
+        attached = container.attach_socket(params={"stdin": 1, "stream": 1})
+        try:
+            stage = "send job payload"
+            attached._sock.sendall(struct.pack("!Q", len(encoded_payload)) + encoded_payload)
+        finally:
+            attached.close()
+
+        try:
+            stage = "wait for job container"
+            wait_result = container.wait(timeout=job_timeout)
+        except ReadTimeout:
+            try:
+                container.kill()
+            except docker.errors.APIError:
+                pass
+            return {
+                "verdict": "TLE",
+                "passed_all": False,
+                "results": [{"test_id": "job", "passed": False, "details": "Job container time limit exceeded"}],
+                "outputs": [],
+                "compile_error": None,
+                "duration_ms": job_timeout * 1000,
+            }
+        except DockerConnectionError as exc:
+            if "Read timed out" not in str(exc):
+                raise
+            try:
+                container.kill()
+            except docker.errors.APIError:
+                pass
+            return {
+                "verdict": "TLE",
+                "passed_all": False,
+                "results": [{"test_id": "job", "passed": False, "details": "Job container time limit exceeded"}],
+                "outputs": [],
+                "compile_error": None,
+                "duration_ms": job_timeout * 1000,
+            }
+
+        container.reload()
+        state = container.attrs.get("State", {})
+        status_code = int(wait_result.get("StatusCode", wait_result.get("statusCode", 1)))
+        if status_code == 137 or state.get("OOMKilled"):
+            return {
+                "verdict": "OOM",
+                "passed_all": False,
+                "results": [{"test_id": "job", "passed": False, "details": "Job container exceeded its memory limit"}],
+                "outputs": [],
+                "compile_error": None,
+                "duration_ms": 0,
+            }
+
+        stage = "read job logs"
+        stdout = container.logs(stdout=True, stderr=False).decode("utf-8", errors="replace").strip()
+        stderr = container.logs(stdout=False, stderr=True).decode("utf-8", errors="replace").strip()
+        if status_code != 0:
+            return {"error": f"Isolated runner failed ({status_code}): {stderr[:1000]}", "verdict": "RTE"}
+        try:
+            return json.loads(stdout)
+        except json.JSONDecodeError:
+            return {"error": f"Isolated runner returned invalid JSON: {stderr[:1000]}", "verdict": "RTE"}
+    except Exception as exc:
+        return {"error": f"Docker {stage} failed: {type(exc).__name__}: {exc}", "verdict": "RTE"}
+    finally:
+        if container is not None:
+            try:
+                container.remove(force=True)
+            except Exception:
+                pass
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+
+def evaluate_job_submission(job_id: int, user_id: int, exercise_id: int, code: str, db: sessionmaker, timeout: int = 5):
+    tests_obj = _build_tests_obj(db, exercise_id)
+    if not tests_obj.get("tests"):
+        return {"error": "No test cases found", "verdict": "CE"}
+
+    try:
+        payload = _parse_submission_payload(code)
+    except (ValueError, zipfile.BadZipFile) as exc:
+        return {"verdict": "CE", "passed_all": False, "results": [], "compile_error": str(exc), "duration_ms": 0}
+
+    execution_mode = os.getenv("JUDGE_EXECUTION_MODE", "docker").strip().lower()
+    if execution_mode == "local":
+        return _evaluate_submission_payload(payload, tests_obj, timeout=timeout)
+    if execution_mode != "docker":
+        return {"error": f"Unsupported JUDGE_EXECUTION_MODE: {execution_mode}", "verdict": "RTE"}
+    return _run_submission_in_docker(payload, tests_obj, timeout=timeout)
 
 
 def process_job(job: Job, db_session_factory):

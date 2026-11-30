@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 import sys
 import json
+import base64
+import struct
 from pathlib import Path
 
 # Ensure /judge is in path when running inside container
@@ -14,6 +16,37 @@ import os
 
 
 def main(argv):
+    if argv == ["--job-stdin"]:
+        try:
+            header = sys.stdin.buffer.read(8)
+            if len(header) != 8:
+                raise ValueError("Missing evaluation payload length")
+            payload_length = struct.unpack("!Q", header)[0]
+            if payload_length > 32 * 1024 * 1024:
+                raise ValueError("Evaluation payload exceeds 32 MiB")
+            payload_bytes = sys.stdin.buffer.read(payload_length)
+            if len(payload_bytes) != payload_length:
+                raise ValueError("Truncated evaluation payload")
+            request = json.loads(payload_bytes.decode("utf-8"))
+            submission = request["submission"]
+            if submission.get("format") == "zip_makefile":
+                submission = {
+                    **submission,
+                    "zip_bytes": base64.b64decode(submission.get("zip_b64") or "", validate=True),
+                }
+            from src.worker import _evaluate_submission_payload
+
+            result = _evaluate_submission_payload(
+                submission,
+                request["tests"],
+                timeout=int(request.get("timeout", 5)),
+            )
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
+        except Exception as exc:
+            print(json.dumps({"error": f"isolated runner failed: {exc}", "verdict": "RTE"}))
+            return 0
+
     if len(argv) < 2:
         print("Usage: judge_container_runner.py <code_path> <tests_json_path>")
         return 2

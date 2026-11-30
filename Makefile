@@ -9,10 +9,12 @@ PLAYWRIGHT_IMAGE := mcr.microsoft.com/playwright:v1.59.1-jammy
 PLAYWRIGHT_DOCKER := docker run --rm --network host -u $(shell id -u):$(shell id -g) -v $(PWD):/work -w /work/$(PLAYWRIGHT_TS_DIR) $(PLAYWRIGHT_IMAGE)
 
 .PHONY: help stack-up stack-down stack-logs ui-test-streamlit-student-smoke ui-test-streamlit-student-smoke-venv db-clean db-seed db-reset-seed api-test-base-flow api-test-comprehensive ui-test-streamlit-smoke ui-test-streamlit-smoke-venv playwright-install playwright-install-venv playwright-ts-install playwright-ts-browser-install playwright-ts-setup playwright-ts-docker-install ui-test-streamlit-smoke-ts ui-test-streamlit-topics-ts ui-test-streamlit-questions-ts ui-test-streamlit-exercises-ts ui-test-streamlit-testcases-ts ui-test-streamlit-smoke-ts-headed ui-test-streamlit-topics-ts-headed ui-test-streamlit-questions-ts-headed ui-test-streamlit-exercises-ts-headed ui-test-streamlit-testcases-ts-headed ui-test-streamlit-ts-all ui-test-streamlit-ts-all-headed ui-test-streamlit-smoke-ts-docker ui-test-streamlit-ts-all-docker newman-contract newman-contract-errors newman-e2e newman-all newman-local-contract newman-local-contract-errors newman-local-e2e newman-local-all newman-docker-contract newman-docker-contract-errors newman-docker-e2e newman-docker-all openapi-export release-runtime release-runtime-version release-runtime-dir release-runtime-dir-version publish-runtime-version publish-runtime-version-no-push
+.PHONY: stack-up-professor
 
 help:
 	@echo "Comandos disponibles:"
 	@echo "  make stack-up         # Levanta API + worker + DB + Streamlit admin + student + subjects en Docker"
+	@echo "  make stack-up-professor # Levanta release con .env.professor (18000/18501-18503)"
 	@echo "  make stack-down       # Apaga stack Docker completo"
 	@echo "  make stack-logs       # Muestra logs en tiempo real del stack"
 	@echo "  make db-clean         # Limpia DB (drop/create tablas)"
@@ -54,6 +56,10 @@ help:
 
 stack-up:
 	$(COMPOSE) -f $(COMPOSE_FILE) up -d --build
+
+stack-up-professor:
+	@test -f .env.professor || (echo "Falta .env.professor; copia release/professor.env.example y configura LTI" >&2; exit 1)
+	set -a; . ./.env.professor; set +a; $(COMPOSE) -f $(COMPOSE_FILE) up -d --build
 
 stack-down:
 	$(COMPOSE) -f $(COMPOSE_FILE) down

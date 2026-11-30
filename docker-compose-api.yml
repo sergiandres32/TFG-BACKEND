@@ -3,7 +3,6 @@ version: '3.9'
 services:
   db:
     image: postgres:15-alpine
-    container_name: jutge_postgres
     environment:
       POSTGRES_USER: jutge
       POSTGRES_PASSWORD: jutge_pass
@@ -11,7 +10,7 @@ services:
     volumes:
       - jutge_pg_data:/var/lib/postgresql/data
     ports:
-      - "5432:5432"
+      - "${JUTGE_DB_HOST_PORT:-5432}:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U jutge -d jutge_db"]
       interval: 5s
@@ -19,10 +18,10 @@ services:
       retries: 10
 
   api:
+    image: ${JUDGE_EXECUTION_IMAGE:-jutge-runtime:latest}
     build: .
-    container_name: jutge_api
     ports:
-      - "18000:8000"
+      - "${JUTGE_API_HOST_PORT:-8000}:8000"
     environment:
       DATABASE_URL: postgresql://jutge:jutge_pass@db:5432/jutge_db
       JWT_SECRET: dev-secret-key
@@ -37,8 +36,8 @@ services:
       # - LTI_UI_BASE_URL_STUDENT: https://xxxx.ngrok-free.dev/student
       # Fallback legacy si no hay URLs por rol:
       LTI_UI_BASE_URL: ${LTI_UI_BASE_URL:-}
-      LTI_UI_BASE_URL_TEACHER: ${LTI_UI_BASE_URL_TEACHER:-http://craaxcloud.epsevg.upc.edu:18501}
-      LTI_UI_BASE_URL_STUDENT: ${LTI_UI_BASE_URL_STUDENT:-http://craaxcloud.epsevg.upc.edu:18502}
+      LTI_UI_BASE_URL_TEACHER: ${LTI_UI_BASE_URL_TEACHER:-}
+      LTI_UI_BASE_URL_STUDENT: ${LTI_UI_BASE_URL_STUDENT:-}
     volumes:
       - .:/judge
     depends_on:
@@ -47,10 +46,16 @@ services:
     command: ["/bin/sh", "-c", "uvicorn src.api.main:app --host 0.0.0.0 --port 8000 --reload"]
 
   worker:
+    image: ${JUDGE_EXECUTION_IMAGE:-jutge-runtime:latest}
     build: .
-    container_name: jutge_worker
     environment:
       DATABASE_URL: postgresql://jutge:jutge_pass@db:5432/jutge_db
+      JUDGE_EXECUTION_MODE: docker
+      JUDGE_EXECUTION_IMAGE: ${JUDGE_EXECUTION_IMAGE:-jutge-runtime:latest}
+      JUDGE_DOCKER_MEMORY: ${JUDGE_DOCKER_MEMORY:-512m}
+      JUDGE_DOCKER_CPUS: ${JUDGE_DOCKER_CPUS:-1}
+      JUDGE_DOCKER_PIDS_LIMIT: ${JUDGE_DOCKER_PIDS_LIMIT:-64}
+      JUDGE_DOCKER_JOB_TIMEOUT: ${JUDGE_DOCKER_JOB_TIMEOUT:-300}
     volumes:
       - .:/judge
       - /var/run/docker.sock:/var/run/docker.sock
@@ -63,13 +68,12 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.streamlit
-    container_name: jutge_streamlit_admin
     environment:
       JUTGE_API_BASE_URL: http://api:8000
     volumes:
       - .:/judge
     ports:
-      - "18501:8501"
+      - "${JUTGE_ADMIN_HOST_PORT:-8501}:8501"
     depends_on:
       - api
     command: ["/bin/sh", "-c", "streamlit run admin_streamlit.py --server.port 8501 --server.address 0.0.0.0"]
@@ -78,13 +82,12 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.streamlit
-    container_name: jutge_streamlit_student
     environment:
       JUTGE_API_BASE_URL: http://api:8000
     volumes:
       - .:/judge
     ports:
-      - "18502:8502"
+      - "${JUTGE_STUDENT_HOST_PORT:-8502}:8502"
     depends_on:
       - api
     command: ["/bin/sh", "-c", "streamlit run student_streamlit.py --server.port 8502 --server.address 0.0.0.0 --server.enableXsrfProtection false --server.enableCORS false"]
@@ -93,13 +96,12 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.streamlit
-    container_name: jutge_streamlit_subjects
     environment:
       JUTGE_API_BASE_URL: http://api:8000
     volumes:
       - .:/judge
     ports:
-      - "18503:8503"
+      - "${JUTGE_SUBJECTS_HOST_PORT:-8503}:8503"
     depends_on:
       - api
     command: ["/bin/sh", "-c", "streamlit run subjects_streamlit.py --server.port 8503 --server.address 0.0.0.0"]
