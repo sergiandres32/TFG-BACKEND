@@ -1026,9 +1026,6 @@ def render_dashboard():
                             token,
                         )
                         if save_status == 200:
-                            st.session_state[editor_key] = (
-                                json.dumps(parsed_rules, ensure_ascii=False, indent=2) if parsed_rules else ""
-                            )
                             queue_flash("Regles d'anàlisi estàtica actualitzades.", target="exercises_editor")
                             st.rerun()
                         else:
@@ -1876,6 +1873,11 @@ def render_dashboard():
 
     if show_full_import:
         st.subheader("Importació completa (temes + exercicis + jocs de prova)")
+        import_summary = st.session_state.pop("full_import_summary", None)
+        if import_summary:
+            st.success(import_summary["success"])
+            if import_summary.get("warning"):
+                st.warning(import_summary["warning"])
         st.caption(
             "Enganxa un únic JSON niat amb aquesta forma: {'topics': [{'name', 'description'(opc), "
             "'weight'(opc), 'required_beginner'/'required_mid'/'required_expert'(opc), 'topic_id'(opc, "
@@ -2047,15 +2049,19 @@ def render_dashboard():
                                     )
 
                     if created_topics or created_exercises or created_test_cases:
-                        st.success(
-                            f"Importació completada: {created_topics} tema(es), "
-                            f"{created_exercises} exercici(s), {created_test_cases} joc(s) de prova creat(s)."
-                        )
-                    if failed_count:
-                        st.warning(f"Importació amb incidències: {failed_count} element(s) no creat(s).")
-                    if created_topics or created_exercises or created_test_cases:
-                        queue_flash("Importació completa realitzada.", target="create_topic")
+                        st.session_state["full_import_summary"] = {
+                            "success": (
+                                f"Importació completada: {created_topics} tema(es), "
+                                f"{created_exercises} exercici(s), {created_test_cases} joc(s) de prova creat(s)."
+                            ),
+                            "warning": (
+                                f"Importació amb incidències: {failed_count} element(s) no creat(s)."
+                                if failed_count else None
+                            ),
+                        }
                         st.rerun()
+                    elif failed_count:
+                        st.warning(f"Importació amb incidències: {failed_count} element(s) no creat(s).")
 
     # st.subheader("Top leaderboard")
     # if leaderboard:
