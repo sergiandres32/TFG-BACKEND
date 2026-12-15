@@ -6,3 +6,4 @@
 - [DOCKER.md](DOCKER.md): ejecución y despliegue con Docker.
 - [QUICKSTART.md](QUICKSTART.md): inicio rápido.
 - [DEVELOPMENT.md](DEVELOPMENT.md): cambios y validaciones de desarrollo.
+- [Guía de profesora y CRAAX](../release/README-professor.md): puertos, precauciones de actualización y pruebas de la versión 0.6.4.

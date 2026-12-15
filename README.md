@@ -1,5 +1,7 @@
 # Jutge - Automatic Code Judge
 
+> **Despliegue de profesora / CRAAX:** consulta [release/README-professor.md](release/README-professor.md). Los comandos de inicio rápido de abajo son históricos y para entornos desechables: **no ejecutes `make db-reset-seed` sobre una base existente**, ya que borra datos. Ngrok no es obligatorio si existe un proxy HTTPS accesible desde Atenea.
+
 An automated grading system for C programming exercises with strict evaluation, Docker isolation, and real-time async processing.
 
 ## Quick Start
@@ -8,10 +10,7 @@ An automated grading system for C programming exercises with strict evaluation, 
 # 1) Levanta API + PostgreSQL + Worker + Streamlit admin + student en background
 make stack-up
 
-# 2) En otra terminal: reinicia DB y carga datos seed (profesor, alumnos, topics, ejercicios, test cases)
-make db-reset-seed
-
-# 3) API docs (Swagger)
+# 2) API docs (Swagger)
 http://localhost:8000/docs
 
 # 4) Panel admin Streamlit (profesor)
@@ -27,7 +26,7 @@ make newman-docker-all
 Resumen rapido de comandos:
 
 - make stack-up: arranca el stack Docker completo (API, PostgreSQL, worker, Streamlit admin, student y subjects).
-- make db-reset-seed: limpia y vuelve a sembrar la base de datos para empezar desde estado conocido.
+- make db-reset-seed: borra y vuelve a sembrar la base de datos; solo para entornos desechables.
 - make newman-docker-all: ejecuta contratos + errores + flujo E2E multi-actor usando colecciones Postman.
 
 ## Funcionamiento con Atenea sin deploy
@@ -38,7 +37,6 @@ Este flujo permite probar LTI con Atenea desde tu maquina local, sin desplegar e
 
 ```bash
 make stack-up
-make db-reset-seed
 ```
 
 2. Expone una URL publica HTTPS con ngrok:
@@ -84,10 +82,10 @@ python3 dev-tools/test_lti_launch_flow.py \
 
 Regla rapida:
 - Sin Atenea (solo pruebas locales): no hace falta ngrok.
-- Con Atenea real: ngrok es obligatorio para exponer una URL publica.
+- Con Atenea real: se necesita una URL HTTPS accesible desde Atenea; puede usarse un proxy institucional en lugar de ngrok.
 
 Guia completa paso a paso:
-- [ATENEA LTI RUNBOOK](docs/ATENEA_LTI_RUNBOOK.md)
+- [Guía de profesora y CRAAX](release/README-professor.md)
 
 ## Project Structure
 
