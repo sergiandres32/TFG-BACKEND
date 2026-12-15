@@ -12,7 +12,7 @@ FastAPI + SQLAlchemy para:
 
 La API de servicio propuesta bajo `/service/v1/` devuelve en un job completado la `source_version` y el `tests_hash` capturados al cargar los tests para la evaluación. El resumen usa el inventario de tests y visibilidad guardado en el run, no los tests actuales del ejercicio. Si un run antiguo no guardó esos metadatos, la versión y los totales desconocidos se devuelven como `null`; un resultado sin visibilidad conocida se trata como oculto.
 
-La versión refleja la configuración cargada por el worker al evaluar, no necesariamente la que existía cuando se creó el job. La consistencia ante importaciones concurrentes requiere validación adicional.
+La versión refleja la configuración cargada por el worker al evaluar, no necesariamente la que existía cuando se creó el job. El worker carga ejercicio y tests en una sola consulta; se ha probado una importación concurrente con PostgreSQL. Un reintento de servicio con el mismo `external_submission_id` y contenido distinto devuelve `409`.
 
 ## Actualizacion 2026-07-03 - Scope por asignatura
 
