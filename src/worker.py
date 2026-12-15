@@ -54,6 +54,7 @@ def _build_tests_obj(db_session: sessionmaker, exercise_id: int) -> dict:
             "exercise_args": list((exercise.execution_args if exercise else None) or []),
             "static_rules": exercise.static_rules if exercise else None,
             "timeout_s": getattr(exercise, "timeout_s", None) if exercise else None,
+            "source_version": exercise.source_version if exercise else None,
             "tests": [
                 {
                     # Todos los campos de TestCase.content (también los nuevos:
@@ -461,11 +462,13 @@ def evaluate_job_submission(job_id: int, user_id: int, exercise_id: int, code: s
     if execution_mode == "local":
         result = _evaluate_submission_payload(payload, tests_obj, timeout=timeout)
         result["tests_hash"] = tests_hash(tests_obj)
+        result["source_version"] = tests_obj.get("source_version")
         return result
     if execution_mode != "docker":
         return {"error": f"Unsupported JUDGE_EXECUTION_MODE: {execution_mode}", "verdict": "RTE"}
     result = _run_submission_in_docker(payload, tests_obj, timeout=timeout)
     result["tests_hash"] = tests_hash(tests_obj)
+    result["source_version"] = tests_obj.get("source_version")
     return result
 
 
@@ -518,6 +521,7 @@ def process_job(job: Job, db_session_factory):
                 "compile_error": judge_result.get("compile_error"),
                 "compile_warnings": judge_result.get("compile_warnings"),
                 "tests_hash": judge_result.get("tests_hash"),
+                "source_version": judge_result.get("source_version"),
             },
             outputs=judge_result.get("outputs"),
             analysis_report=judge_result.get("analysis_report"),

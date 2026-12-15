@@ -98,7 +98,7 @@ def build_job_payload(db, job: models.Job) -> Dict[str, Any]:
         } if analysis else None,
         # Mejora 4: con qué versión del ejercicio y de los tests se evaluó.
         "exercise_version": {
-            "source_version": getattr(exercise, "source_version", None),
+            "source_version": details.get("source_version"),
             "tests_hash": details.get("tests_hash"),
         },
         "duration_ms": run.duration_ms,
