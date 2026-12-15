@@ -51,8 +51,6 @@ help:
 	@echo "  make release-runtime-version VERSION=vX.Y.Z # Genera release con versión fija"
 	@echo "  make release-runtime-dir # Genera carpeta runtime mínima (sin zip)"
 	@echo "  make release-runtime-dir-version VERSION=vX.Y.Z # Genera carpeta release con versión fija"
-	@echo "  make publish-runtime-version VERSION=vX.Y.Z # Sync + commit + tag + push a ../TFG-BACKEND"
-	@echo "  make publish-runtime-version-no-push VERSION=vX.Y.Z # Igual que publish, pero sin push"
 
 stack-up:
 	$(COMPOSE) -f $(COMPOSE_FILE) up -d --build
@@ -200,9 +198,3 @@ release-runtime-dir:
 
 release-runtime-dir-version:
 	bash release/build_release_dir.sh $(VERSION)
-
-publish-runtime-version:
-	bash release/publish_runtime_release.sh --version $(VERSION)
-
-publish-runtime-version-no-push:
-	bash release/publish_runtime_release.sh --version $(VERSION) --no-push

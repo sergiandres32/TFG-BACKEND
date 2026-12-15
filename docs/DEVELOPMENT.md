@@ -1,5 +1,11 @@
 # Cambios de desarrollo
 
+## Release v0.6.4
+
+- El manifiesto de runtime incluye los paneles, `lti_sso.py`, ejemplos de configuración, pruebas y documentación del código fusionado. Los scripts de empaquetado se incluyen en el repositorio de distribución y no sobrescriben versiones existentes.
+- El perfil de profesora utiliza la imagen local `jutge-runtime:v0.6.4`. El despliegue existente debe revisarse antes de actualizar la contraseña PostgreSQL de un volumen previo.
+- Se retiran del Makefile los objetivos de publicación que dependían de un script ausente; la etiqueta se publica desde el repositorio Git de distribución.
+
 ## Propuesta de integración SOFIA
 
 - El worker conserva la versión y un inventario mínimo de tests por evaluación para que una reimportación no altere los resultados históricos devueltos por la API.
