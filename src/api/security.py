@@ -10,7 +10,16 @@ from . import crud, models
 from .database import get_db
 
 
-SECRET = os.getenv("JWT_SECRET", "secret-dev")
+_INSECURE_SECRETS = {"", "secret-dev", "dev-secret-key", "change-me", "changeme"}
+SECRET = os.getenv("JWT_SECRET", "")
+if SECRET in _INSECURE_SECRETS or len(SECRET) < 32:
+    if os.getenv("JUTGE_ENV", "production").lower() != "development":
+        raise RuntimeError(
+            "JWT_SECRET no está configurado o es inseguro (mínimo 32 caracteres aleatorios). "
+            "Genera uno con: python3 -c 'import secrets; print(secrets.token_urlsafe(48))'. "
+            "Solo en desarrollo local: JUTGE_ENV=development."
+        )
+    SECRET = SECRET or "secret-dev"
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/lti/launch")
 

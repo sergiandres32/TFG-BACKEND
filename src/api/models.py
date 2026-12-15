@@ -139,6 +139,9 @@ class Exercise(Base):
     is_required = Column(Boolean, default=False, nullable=False)
     execution_args = Column(JSON, nullable=True)
     static_rules = Column(JSON, nullable=True)
+    timeout_s = Column(Integer, nullable=True)  # None = 5 s por defecto
+    external_ref = Column(String, nullable=True, index=True)  # id de la KB de la asignatura: T3-E4a...
+    source_version = Column(String, nullable=True)  # versión en la fuente (exercises.yaml), mejora 4
     created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
@@ -227,6 +230,29 @@ class Job(Base):
     status = Column(Enum(JobStatus), default=JobStatus.pending, nullable=False)
     run_id = Column(Integer, ForeignKey("runs.id", ondelete="SET NULL"), nullable=True)
     error_message = Column(String, nullable=True)
+    # API de servicio (mejora 2)
+    source = Column(String, nullable=False, default="lti", server_default="lti")  # lti | service
+    external_submission_id = Column(String, nullable=True, unique=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     started_at = Column(DateTime(timezone=True), nullable=True)
     completed_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class LtiNonce(Base):
+    """Nonces LTI ya usados: un launch firmado no se puede reutilizar (S6)."""
+    __tablename__ = "lti_nonces"
+    __table_args__ = (UniqueConstraint("platform_id", "nonce", name="uq_lti_nonce"),)
+    id = Column(Integer, primary_key=True)
+    platform_id = Column(Integer, ForeignKey("lti_platforms.id", ondelete="CASCADE"), nullable=False)
+    nonce = Column(String, nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
+class LtiLoginCode(Base):
+    """Código de un solo uso (60 s) que sustituye al JWT en la URL de redirección (S5)."""
+    __tablename__ = "lti_login_codes"
+    id = Column(Integer, primary_key=True)
+    code_hash = Column(String, unique=True, nullable=False)  # sha256 del código, nunca el código
+    access_token = Column(String, nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    used_at = Column(DateTime(timezone=True), nullable=True)

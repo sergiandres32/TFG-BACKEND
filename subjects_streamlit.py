@@ -4,6 +4,7 @@ import urllib.error
 import urllib.request
 
 import pandas as pd
+from lti_sso import resolve_lti_token
 import streamlit as st
 
 st.set_page_config(page_title="Jutge Assignatures", layout="wide")
@@ -384,7 +385,7 @@ def main():
         st.session_state.base_url = base_url.rstrip("/")
 
     params = st.query_params
-    lti_token = params.get("token")
+    lti_token = resolve_lti_token(st.session_state.base_url, params)
     if lti_token and not st.session_state._lti_params_processed and not st.session_state.token:
         me_status, me_payload = api_get(st.session_state.base_url, "/me", lti_token)
         if me_status == 200:

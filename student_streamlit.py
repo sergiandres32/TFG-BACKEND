@@ -7,6 +7,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from lti_sso import resolve_lti_token
 import streamlit as st
 import streamlit.components.v1 as components
 
@@ -562,7 +563,7 @@ def main():
     <script>
     // Auto-save token to localStorage when present in URL or session
     const params = new URLSearchParams(window.location.search);
-    const urlToken = params.get('token');
+    const urlToken = null;  // el token ya no viaja en la URL (mejora 01, S5)
     if (urlToken) {
         localStorage.setItem('jutge_auth_token', urlToken);
         const subjectId = params.get('subject_id');
@@ -573,7 +574,7 @@ def main():
 
     # LTI SSO: procesar parámetros ?token=xxx solo si no los hemos procesado ya
     params = st.query_params
-    lti_token = params.get("token")
+    lti_token = resolve_lti_token(st.session_state.base_url, params)
     lti_subject_id = params.get("subject_id")
     lti_exercise_id = params.get("exercise_id")
     

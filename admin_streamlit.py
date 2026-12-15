@@ -10,6 +10,7 @@ import urllib.parse
 import urllib.request
 
 import pandas as pd
+from lti_sso import resolve_lti_token
 import streamlit as st
 
 # Este panel sigue el modelo reactivo de Streamlit:
@@ -2088,7 +2089,7 @@ def main():
     ensure_session()
 
     params = st.query_params
-    lti_token = params.get("token")
+    lti_token = resolve_lti_token(st.session_state.base_url, params)
     lti_subject_id = params.get("subject_id")
     lti_exercise_id = params.get("exercise_id")
 

@@ -68,6 +68,20 @@ int main(void) {
 }
 """
 
+PROC_ACCESS_CODE = r"""
+#include <fcntl.h>
+#include <stdio.h>
+#include <unistd.h>
+int main(void) {
+    int memory = open("/proc/1/mem", O_RDONLY);
+    int output = open("/proc/1/fd/1", O_WRONLY);
+    printf("%s %s\n", memory < 0 ? "denied" : "open", output < 0 ? "denied" : "open");
+    if (memory >= 0) close(memory);
+    if (output >= 0) close(output);
+    return 0;
+}
+"""
+
 
 def create_case(db, exercise_id: int, name: str, content: dict) -> None:
     db.add(models.TestCase(exercise_id=exercise_id, name=name, content=content, hidden=True))
@@ -121,6 +135,7 @@ def main() -> None:
             title="arguments",
             level=models.ExerciseLevel.beginner,
             execution_args=["7"],
+            source_version="sandbox-v1",
         )
         zip_exercise = models.Exercise(
             topic_id=topic.id,
@@ -133,7 +148,12 @@ def main() -> None:
             title="memory-limit",
             level=models.ExerciseLevel.beginner,
         )
-        db.add_all([arguments_exercise, zip_exercise, oom_exercise])
+        proc_exercise = models.Exercise(
+            topic_id=topic.id,
+            title="judge-process-isolation",
+            level=models.ExerciseLevel.beginner,
+        )
+        db.add_all([arguments_exercise, zip_exercise, oom_exercise, proc_exercise])
         db.flush()
 
         create_case(db, arguments_exercise.id, "arguments-input", {
@@ -159,6 +179,9 @@ def main() -> None:
         create_case(db, oom_exercise.id, "exceeds-container-memory", {
             "input": "", "expected": "", "mode": "exact",
         })
+        create_case(db, proc_exercise.id, "judge-process-inaccessible", {
+            "input": "", "expected": "denied denied\n", "mode": "exact",
+        })
         db.commit()
 
         zip_buffer = io.BytesIO()
@@ -176,13 +199,24 @@ def main() -> None:
             create_job(db, student.id, arguments_exercise.id, ARGUMENTS_CODE),
             create_job(db, student.id, oom_exercise.id, OOM_CODE),
             create_job(db, student.id, zip_exercise.id, zip_payload),
+            create_job(db, student.id, proc_exercise.id, PROC_ACCESS_CODE),
         ]
     finally:
         db.close()
 
     assert process_and_get_verdict(jobs[0]) == "AC", "C/argv/stdin job did not pass"
+    db = SessionLocal()
+    try:
+        stored_job = db.query(models.Job).filter(models.Job.id == jobs[0].id).one()
+        run = db.query(models.Run).filter(models.Run.id == stored_job.run_id).one()
+        assert run.details["source_version"] == "sandbox-v1", run.details
+        assert run.details["test_manifest"] == [{"id": "arguments-input", "hidden": True}], run.details
+        assert run.details["tests_hash"], run.details
+    finally:
+        db.close()
     assert process_and_get_verdict(jobs[1]) == "OOM", "memory stress did not produce OOM"
     assert process_and_get_verdict(jobs[2]) == "AC", "worker did not survive OOM or ZIP fixture failed"
+    assert process_and_get_verdict(jobs[3]) == "AC", "submission could open judge process memory or stdout"
     client = docker.from_env()
     try:
         leftovers = client.containers.list(all=True, filters={"label": "org.jutge.job=true"})
@@ -192,6 +226,7 @@ def main() -> None:
     print("PASS C args/stdin runs in Docker sandbox")
     print("PASS memory exhaustion is limited to one job and recorded as OOM")
     print("PASS worker continues and ZIP fixtures/output artifacts still work")
+    print("PASS submission cannot open judge process memory or stdout")
     print("PASS all per-job containers are removed")
 
 

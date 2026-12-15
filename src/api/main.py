@@ -2,8 +2,10 @@ from fastapi import FastAPI, Depends, HTTPException, Body, File, UploadFile, For
 from fastapi.responses import RedirectResponse, Response
 from sqlalchemy.orm import Session
 from . import models, schemas, crud
-from .database import engine, Base, get_db, ensure_phase1_schema, ensure_phase2_multi_subject_schema, ensure_phase3_lti_schema, ensure_phase4_topic_secret_schema, ensure_phase5_exercise_submission_type_schema, ensure_phase6_exercise_execution_args_schema, ensure_phase7_run_outputs_schema, ensure_phase8_static_analysis_schema
+from .database import engine, Base, get_db, ensure_phase1_schema, ensure_phase2_multi_subject_schema, ensure_phase3_lti_schema, ensure_phase4_topic_secret_schema, ensure_phase5_exercise_submission_type_schema, ensure_phase6_exercise_execution_args_schema, ensure_phase7_run_outputs_schema, ensure_phase8_static_analysis_schema, ensure_phase9_test_capabilities_schema, ensure_phase10_service_api_schema, ensure_phase11_exercise_version_schema
 from .security import create_access_token, get_current_user, require_teacher, require_student
+from .service import router as service_router
+from .submission_code import SubmissionError, build_job_code
 import base64
 import hashlib
 import hmac
@@ -24,11 +26,15 @@ ensure_phase5_exercise_submission_type_schema(engine)
 ensure_phase6_exercise_execution_args_schema(engine)
 ensure_phase7_run_outputs_schema(engine)
 ensure_phase8_static_analysis_schema(engine)
+ensure_phase9_test_capabilities_schema(engine)
+ensure_phase10_service_api_schema(engine)
+ensure_phase11_exercise_version_schema(engine)
 
 app = FastAPI(
     title="Jutge Mini API",
     description="API del sistema de evaluación Jutge con ejemplos basados en el estado seed de la BD.",
 )
+app.include_router(service_router)
 
 LEADERBOARD_EXAMPLE = [
     {
@@ -293,7 +299,7 @@ def _validate_lti_oauth_11(request: Request, post_data: dict[str, str], consumer
     except ValueError:
         return False, "Invalid oauth_timestamp"
     now_ts = int(time.time())
-    if abs(now_ts - ts) > 3600:
+    if abs(now_ts - ts) > crud.LTI_NONCE_WINDOW_S:
         return False, "oauth_timestamp outside allowed window"
 
     proto = request.headers.get("X-Forwarded-Proto", request.url.scheme)
@@ -629,6 +635,21 @@ async def lti_launch(request: Request, db: Session = Depends(get_db)):
         )
         raise HTTPException(status_code=401, detail=reason)
 
+    if not crud.register_lti_nonce(db, platform.id, post_data.get("oauth_nonce", "")):
+        crud.create_lti_launch_event(
+            db,
+            platform_id=platform.id,
+            lti_user_id=post_data.get("user_id"),
+            context_id=post_data.get("context_id"),
+            resource_link_id=post_data.get("resource_link_id"),
+            roles=post_data.get("roles"),
+            user_id=None,
+            subject_id=None,
+            outcome="replayed_nonce",
+            details=None,
+        )
+        raise HTTPException(status_code=401, detail="LTI launch already used (nonce)")
+
     lti_user_id = post_data.get("user_id", "").strip()
     context_id = post_data.get("context_id", "").strip()
     if not lti_user_id:
@@ -737,7 +758,10 @@ async def lti_launch(request: Request, db: Session = Depends(get_db)):
         if "?" not in ui_base and not ui_base.endswith("/"):
             ui_base = f"{ui_base}/"
         separator = "&" if "?" in ui_base else "?"
-        redirect_url = f"{ui_base}{separator}token={token}&subject_id={subject.id}"
+        # El JWT ya no viaja en la URL: se envía un código de un solo uso (60 s)
+        # que el panel cambia por el token con POST /lti/exchange.
+        login_code = crud.create_lti_login_code(db, token)
+        redirect_url = f"{ui_base}{separator}code={login_code}&subject_id={subject.id}"
         if query_target:
             redirect_url = f"{redirect_url}&target={urllib.parse.quote(query_target, safe='')}"
         if lti_exercise_id is not None:
@@ -754,6 +778,17 @@ async def lti_launch(request: Request, db: Session = Depends(get_db)):
         "subject_id": subject.id,
         "role_in_subject": enrollment_role,
     }
+
+
+@app.post(
+    "/lti/exchange",
+    summary="Cambiar el código de un solo uso del launch LTI por el token de sesión",
+)
+def lti_exchange(code: str = Form(...), db: Session = Depends(get_db)):
+    token = crud.consume_lti_login_code(db, code)
+    if not token:
+        raise HTTPException(status_code=401, detail="Invalid or expired login code")
+    return {"access_token": token, "token_type": "bearer"}
 
 
 @app.post(
@@ -1224,6 +1259,7 @@ def create_test_case(tc: schemas.TestCaseCreate, current: models.User = Depends(
 
     from src import judge_v2
     try:
+        judge_v2.validate_test_content(tc.content)
         judge_v2.decode_test_files(tc.content.get("input_files"))
         expected_files = judge_v2.decode_test_files(tc.content.get("expected_files"))
         output_files = tc.content.get("output_files")
@@ -1269,53 +1305,10 @@ async def submit(current=Depends(get_current_user), db: Session = Depends(get_db
     if subject_id is None or not crud.is_user_enrolled_in_subject(db, current.id, subject_id):
         raise HTTPException(status_code=403, detail="Not enrolled in subject")
 
-    filename = (code_file.filename or "submission.c").strip()
-    lower_filename = filename.lower()
-
-    if not (lower_filename.endswith(".c") or lower_filename.endswith(".zip")):
-        raise HTTPException(status_code=400, detail="Only .c or .zip submissions are supported")
-
-    incoming_submission_type = "zip_makefile" if lower_filename.endswith(".zip") else "c_file"
-    expected_submission_type = (
-        exercise.expected_submission_type.value
-        if hasattr(exercise.expected_submission_type, "value")
-        else str(exercise.expected_submission_type or "c_file")
-    )
-    if incoming_submission_type != expected_submission_type:
-        expected_ext = ".zip" if expected_submission_type == "zip_makefile" else ".c"
-        received_ext = ".zip" if incoming_submission_type == "zip_makefile" else ".c"
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"This exercise expects {expected_ext} submissions, "
-                f"but received {received_ext}"
-            ),
-        )
-
-    # Leer contenido del fichero
-    code_content = await code_file.read()
-    if not code_content:
-        raise HTTPException(status_code=400, detail="Code file is empty")
-
-    if lower_filename.endswith(".c"):
-        try:
-            code_text = code_content.decode("utf-8")
-        except UnicodeDecodeError:
-            raise HTTPException(status_code=400, detail="C source must be UTF-8 text")
-        if not code_text.strip():
-            raise HTTPException(status_code=400, detail="Code file is empty")
-        job_code_payload = code_text
-    else:
-        max_zip_bytes = 5 * 1024 * 1024
-        if len(code_content) > max_zip_bytes:
-            raise HTTPException(status_code=400, detail="Zip submission too large (max 5 MB)")
-
-        payload = {
-            "format": "zip_makefile",
-            "filename": filename,
-            "zip_b64": base64.b64encode(code_content).decode("ascii"),
-        }
-        job_code_payload = SUBMISSION_V2_PREFIX + json.dumps(payload, ensure_ascii=False)
+    try:
+        job_code_payload = build_job_code(exercise, code_file.filename, await code_file.read())
+    except SubmissionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
     job = crud.create_job(db, current.id, exercise_id, job_code_payload)
     return {"job_id": job.id, "status": "pending", "message": "Submission queued for evaluation"}

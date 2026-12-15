@@ -15,9 +15,21 @@ import tempfile
 import os
 
 
+def _protect_judge_process() -> None:
+    """El programa del alumno corre en este contenedor y con el mismo usuario que el juez.
+    Con PR_SET_DUMPABLE=0 no puede abrir /proc/<pid del juez>/fd ni /mem, es decir, ni leer
+    los tests ocultos ni escribir en el resultado."""
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(4, 0, 0, 0, 0) != 0:  # PR_SET_DUMPABLE
+        raise OSError(ctypes.get_errno(), "prctl(PR_SET_DUMPABLE) failed")
+
+
 def main(argv):
     if argv == ["--job-stdin"]:
         try:
+            _protect_judge_process()
             header = sys.stdin.buffer.read(8)
             if len(header) != 8:
                 raise ValueError("Missing evaluation payload length")
