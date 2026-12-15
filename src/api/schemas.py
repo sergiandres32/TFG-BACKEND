@@ -1,4 +1,4 @@
-from pydantic import BaseModel, EmailStr, ConfigDict
+from pydantic import BaseModel, EmailStr, ConfigDict, Field
 from typing import Optional, Dict, Any, Literal
 
 
@@ -79,6 +79,8 @@ class ExerciseCreate(BaseModel):
     is_required: bool = False
     execution_args: Optional[list[str]] = None
     static_rules: Optional[Dict[str, Any]] = None
+    timeout_s: Optional[int] = Field(default=None, ge=1, le=30)
+    external_ref: Optional[str] = Field(default=None, max_length=64)
 
     model_config = ConfigDict(
         json_schema_extra={
@@ -104,6 +106,8 @@ class ExerciseUpdate(BaseModel):
     is_required: bool = False
     execution_args: Optional[list[str]] = None
     static_rules: Optional[Dict[str, Any]] = None
+    timeout_s: Optional[int] = Field(default=None, ge=1, le=30)
+    external_ref: Optional[str] = Field(default=None, max_length=64)
 
     model_config = ConfigDict(
         json_schema_extra={

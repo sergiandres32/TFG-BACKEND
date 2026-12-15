@@ -306,6 +306,51 @@ def ensure_phase8_static_analysis_schema(engine):
             conn.execute(text("ALTER TABLE runs ADD COLUMN analysis_report JSON"))
 
 
+
+def ensure_phase9_test_capabilities_schema(engine):
+    """Tiempo límite por ejercicio (mejora de tests, C11)."""
+    inspector = inspect(engine)
+    if "exercises" not in set(inspector.get_table_names()):
+        return
+    exercise_columns = {col["name"] for col in inspector.get_columns("exercises")}
+    with engine.begin() as conn:
+        if "timeout_s" not in exercise_columns:
+            conn.execute(text("ALTER TABLE exercises ADD COLUMN timeout_s INTEGER"))
+
+
+
+def ensure_phase10_service_api_schema(engine):
+    """API de servicio para SOFIA (mejora 2)."""
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+    if not {"exercises", "jobs"}.issubset(tables):
+        return
+    exercise_columns = {col["name"] for col in inspector.get_columns("exercises")}
+    job_columns = {col["name"] for col in inspector.get_columns("jobs")}
+    with engine.begin() as conn:
+        if "external_ref" not in exercise_columns:
+            conn.execute(text("ALTER TABLE exercises ADD COLUMN external_ref VARCHAR"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_exercises_external_ref ON exercises (external_ref)"))
+        if "source" not in job_columns:
+            conn.execute(text("ALTER TABLE jobs ADD COLUMN source VARCHAR NOT NULL DEFAULT 'lti'"))
+        if "external_submission_id" not in job_columns:
+            conn.execute(text("ALTER TABLE jobs ADD COLUMN external_submission_id VARCHAR"))
+            conn.execute(text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_jobs_external_submission_id ON jobs (external_submission_id)"
+            ))
+
+
+
+def ensure_phase11_exercise_version_schema(engine):
+    """Versión de origen de cada ejercicio (mejora 4)."""
+    inspector = inspect(engine)
+    if "exercises" not in set(inspector.get_table_names()):
+        return
+    if "source_version" not in {col["name"] for col in inspector.get_columns("exercises")}:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE exercises ADD COLUMN source_version VARCHAR"))
+
+
 def get_db():
     db = SessionLocal()
     try:

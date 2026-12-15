@@ -31,6 +31,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from src import judge_v2
+from src.exercise_version import tests_hash
 from src.static_analysis import analyze_sources
 from src.api.models import Base, Job, Run, UserExerciseCompletion, RunVerdict, JobStatus
 from src.api.database import SessionLocal
@@ -52,17 +53,23 @@ def _build_tests_obj(db_session: sessionmaker, exercise_id: int) -> dict:
         return {
             "exercise_args": list((exercise.execution_args if exercise else None) or []),
             "static_rules": exercise.static_rules if exercise else None,
+            "timeout_s": getattr(exercise, "timeout_s", None) if exercise else None,
             "tests": [
                 {
+                    # Todos los campos de TestCase.content (también los nuevos:
+                    # expected_exit_code, expected_stderr, stderr_mode, input_b64,
+                    # expected_stdout_b64, timeout_s...) con los valores por defecto de siempre.
+                    "mode": "exact",
+                    "input": "",
+                    "expected": "",
+                    "ignore_whitespace": False,
+                    "args": [],
+                    "input_files": {},
+                    "expected_files": {},
+                    "output_files": None,
+                    **(tc.content or {}),
                     "id": tc.name,
-                    "mode": tc.content.get("mode", "exact"),
-                    "input": tc.content.get("input", ""),
-                    "expected": tc.content.get("expected", ""),
-                    "ignore_whitespace": tc.content.get("ignore_whitespace", False),
-                    "args": tc.content.get("args", []),
-                    "input_files": tc.content.get("input_files", {}),
-                    "expected_files": tc.content.get("expected_files", {}),
-                    "output_files": tc.content.get("output_files"),
+                    "hidden": bool(tc.hidden),
                 }
                 for tc in test_cases
             ]
@@ -163,16 +170,11 @@ def _evaluate_prebuilt_executable(
 
     results = []
     outputs = []
-    all_passed = True
-    has_tle = False
-    has_rte = False
-    has_oom = False
     captured_total = 0
 
     with tempfile.TemporaryDirectory(prefix="judge_cases_") as cases_dir:
         for test_index, test in enumerate(tests_obj.get("tests", [])):
             test_id = test.get("id") or test.get("name") or "unnamed"
-            input_data = test.get("input", "")
             args = judge_v2.resolve_args(tests_obj, test)
             case_dir = os.path.join(cases_dir, f"case_{test_index}")
             if project_dir:
@@ -186,7 +188,11 @@ def _evaluate_prebuilt_executable(
 
             judge_v2.stage_test_files(judge_v2.decode_test_files(test.get("input_files")), case_dir)
             run_result = judge_v2.run_executable(
-                case_executable, input_data, timeout=timeout, args=args, cwd=case_dir
+                case_executable,
+                judge_v2.resolve_stdin(test),
+                timeout=judge_v2.resolve_timeout(tests_obj, test, timeout),
+                args=args,
+                cwd=case_dir,
             )
             captured_files, file_errors = judge_v2.collect_and_compare_files(
                 test, case_dir, judge_v2.MAX_CAPTURED_RUN_BYTES - captured_total
@@ -196,61 +202,13 @@ def _evaluate_prebuilt_executable(
             output_entry["files"] = judge_v2.encode_captured_files(captured_files)
             outputs.append(output_entry)
 
-            if run_result.get("oom_killed"):
-                has_oom = True
-                all_passed = False
-                results.append({"test_id": test_id, "passed": False, "details": "Out of Memory"})
-                continue
+            results.append(judge_v2.evaluate_case(test, run_result, file_errors))
 
-            if run_result.get("timed_out"):
-                has_tle = True
-                all_passed = False
-                results.append({"test_id": test_id, "passed": False, "details": "Time Limit Exceeded"})
-                continue
-
-            if run_result.get("exit_code") != 0:
-                has_rte = True
-                all_passed = False
-                results.append(
-                    {
-                        "test_id": test_id,
-                        "passed": False,
-                        "details": f"Runtime Error (exit code {run_result.get('exit_code')})",
-                    }
-                )
-                continue
-
-            eval_result = judge_v2.evaluate_test(run_result.get("stdout", ""), test)
-            if file_errors:
-                eval_result["passed"] = False
-                eval_result["verdict_detail"] = "; ".join(
-                    filter(None, [eval_result.get("verdict_detail"), *file_errors])
-                )
-            if not eval_result.get("passed"):
-                all_passed = False
-            results.append(
-                {
-                    "test_id": test_id,
-                    "passed": bool(eval_result.get("passed")),
-                    "details": eval_result.get("verdict_detail"),
-                }
-            )
-
-    if all_passed and results:
-        verdict = "AC"
-    elif has_oom:
-        verdict = "OOM"
-    elif has_tle:
-        verdict = "TLE"
-    elif has_rte:
-        verdict = "RTE"
-    else:
-        verdict = "WA"
-
+    verdict = judge_v2.final_verdict(results)
     duration = int((time.time() - start_time) * 1000)
     return {
         "verdict": verdict,
-        "passed_all": all_passed,
+        "passed_all": verdict == "AC",
         "results": results,
         "outputs": outputs,
         "compile_error": None,
@@ -373,9 +331,10 @@ def _run_submission_in_docker(payload: dict, tests_obj: dict, timeout: int) -> d
     encoded_payload = json.dumps(request_payload, ensure_ascii=False).encode("utf-8")
     if len(encoded_payload) > 32 * 1024 * 1024:
         return {"verdict": "CE", "passed_all": False, "results": [], "compile_error": "Evaluation payload exceeds 32 MiB", "duration_ms": 0}
-    test_count = max(1, len(tests_obj.get("tests", [])))
+    # Cada test puede tener su propio tiempo límite (timeout_s).
+    tests_seconds = sum(judge_v2.resolve_timeout(tests_obj, t, timeout) + 2 for t in tests_obj.get("tests", []))
     maximum_job_seconds = int(os.getenv("JUDGE_DOCKER_JOB_TIMEOUT", "300"))
-    job_timeout = min(maximum_job_seconds, max(timeout + 15, test_count * (timeout + 2) + 15))
+    job_timeout = min(maximum_job_seconds, max(timeout + 15, int(tests_seconds) + 15))
     container = None
     client = None
     stage = "create Docker client"
@@ -500,10 +459,14 @@ def evaluate_job_submission(job_id: int, user_id: int, exercise_id: int, code: s
 
     execution_mode = os.getenv("JUDGE_EXECUTION_MODE", "docker").strip().lower()
     if execution_mode == "local":
-        return _evaluate_submission_payload(payload, tests_obj, timeout=timeout)
+        result = _evaluate_submission_payload(payload, tests_obj, timeout=timeout)
+        result["tests_hash"] = tests_hash(tests_obj)
+        return result
     if execution_mode != "docker":
         return {"error": f"Unsupported JUDGE_EXECUTION_MODE: {execution_mode}", "verdict": "RTE"}
-    return _run_submission_in_docker(payload, tests_obj, timeout=timeout)
+    result = _run_submission_in_docker(payload, tests_obj, timeout=timeout)
+    result["tests_hash"] = tests_hash(tests_obj)
+    return result
 
 
 def process_job(job: Job, db_session_factory):
@@ -553,6 +516,8 @@ def process_job(job: Job, db_session_factory):
             details={
                 "results": judge_result.get("results"),
                 "compile_error": judge_result.get("compile_error"),
+                "compile_warnings": judge_result.get("compile_warnings"),
+                "tests_hash": judge_result.get("tests_hash"),
             },
             outputs=judge_result.get("outputs"),
             analysis_report=judge_result.get("analysis_report"),

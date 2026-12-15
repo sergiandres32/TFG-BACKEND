@@ -564,6 +564,8 @@ def create_exercise(db: Session, ex: schemas.ExerciseCreate, creator_id: int = N
         is_required=ex.is_required,
         execution_args=ex.execution_args or None,
         static_rules=ex.static_rules or None,
+        timeout_s=ex.timeout_s,
+        external_ref=ex.external_ref,
         created_by=creator_id,
     )
     db.add(db_ex)
@@ -584,6 +586,10 @@ def update_exercise(db: Session, exercise_id: int, ex_data: schemas.ExerciseUpda
     exercise.expected_submission_type = ex_data.expected_submission_type
     exercise.is_required = ex_data.is_required
     exercise.execution_args = ex_data.execution_args or None
+    if "timeout_s" in ex_data.model_fields_set:
+        exercise.timeout_s = ex_data.timeout_s
+    if "external_ref" in ex_data.model_fields_set:
+        exercise.external_ref = ex_data.external_ref
     if "static_rules" in ex_data.model_fields_set:
         exercise.static_rules = ex_data.static_rules or None
     db.commit()
@@ -1399,3 +1405,59 @@ def get_user_submissions(db: Session, user_id: int, limit: int = 50, subject_ids
         })
     
     return submissions
+
+
+
+# ---------------------------------------------------------------------------
+# Seguridad LTI (mejora 01: S5 y S6)
+# ---------------------------------------------------------------------------
+LTI_NONCE_WINDOW_S = 300
+LTI_LOGIN_CODE_TTL_S = 60
+
+
+def register_lti_nonce(db: Session, platform_id: int, nonce: str) -> bool:
+    """Guarda el nonce. Devuelve False si ya se había usado (launch reenviado)."""
+    from datetime import datetime, timedelta, timezone
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=2 * LTI_NONCE_WINDOW_S)
+    db.query(models.LtiNonce).filter(models.LtiNonce.created_at < cutoff).delete()
+    db.add(models.LtiNonce(platform_id=platform_id, nonce=nonce))
+    try:
+        db.commit()
+        return True
+    except IntegrityError:
+        db.rollback()
+        return False
+
+
+def create_lti_login_code(db: Session, access_token: str) -> str:
+    from datetime import datetime, timedelta, timezone
+    code = secrets.token_urlsafe(32)
+    db.add(models.LtiLoginCode(
+        code_hash=hashlib.sha256(code.encode()).hexdigest(),
+        access_token=access_token,
+        expires_at=datetime.now(timezone.utc) + timedelta(seconds=LTI_LOGIN_CODE_TTL_S),
+    ))
+    db.commit()
+    return code
+
+
+def consume_lti_login_code(db: Session, code: str) -> str | None:
+    """Devuelve el JWT si el código existe, no ha caducado y no se ha usado; lo marca como usado."""
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
+    row = (
+        db.query(models.LtiLoginCode)
+        .filter(models.LtiLoginCode.code_hash == hashlib.sha256(code.encode()).hexdigest())
+        .with_for_update()
+        .first()
+    )
+    if not row or row.used_at is not None:
+        return None
+    expires_at = row.expires_at if row.expires_at.tzinfo else row.expires_at.replace(tzinfo=timezone.utc)
+    if expires_at < now:
+        return None
+    row.used_at = now
+    token = row.access_token
+    row.access_token = ""  # no guardar el token más tiempo del necesario
+    db.commit()
+    return token
