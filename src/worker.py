@@ -48,8 +48,15 @@ def _build_tests_obj(db_session: sessionmaker, exercise_id: int) -> dict:
 
     session = db_session()
     try:
-        test_cases = session.query(TestCase).filter(TestCase.exercise_id == exercise_id).all()
-        exercise = session.query(Exercise).filter(Exercise.id == exercise_id).first()
+        rows = (
+            session.query(Exercise, TestCase)
+            .outerjoin(TestCase, TestCase.exercise_id == Exercise.id)
+            .filter(Exercise.id == exercise_id)
+            .order_by(TestCase.id)
+            .all()
+        )
+        exercise = rows[0][0] if rows else None
+        test_cases = [test_case for _, test_case in rows if test_case is not None]
         return {
             "exercise_args": list((exercise.execution_args if exercise else None) or []),
             "static_rules": exercise.static_rules if exercise else None,
