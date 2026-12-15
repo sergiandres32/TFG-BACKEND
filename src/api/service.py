@@ -11,7 +11,9 @@ de la API pertenecen a un usuario técnico de Jutge (SERVICE_USERNAME).
 """
 from __future__ import annotations
 
+import base64
 import hmac
+import json
 import os
 from typing import Optional
 
@@ -23,7 +25,7 @@ from sqlalchemy.orm import Session
 from . import models
 from .database import get_db
 from .service_payload import build_job_payload
-from .submission_code import SubmissionError, build_job_code
+from .submission_code import SUBMISSION_V2_PREFIX, SubmissionError, build_job_code
 
 router = APIRouter(prefix="/service/v1", tags=["service"])
 
@@ -82,6 +84,34 @@ def _service_user(db: Session) -> models.User:
     return user
 
 
+def _existing_submission_payload(db: Session, job: models.Job, subject_code: str,
+                                 exercise_ref: str, filename: str, content: bytes):
+    exercise = (
+        db.query(models.Exercise)
+        .join(models.Topic, models.Exercise.topic_id == models.Topic.id)
+        .join(models.Subject, models.Topic.subject_id == models.Subject.id)
+        .filter(models.Exercise.id == job.exercise_id, models.Exercise.external_ref == exercise_ref,
+                models.Subject.code == subject_code)
+        .first()
+    )
+    filename = (filename or "submission.c").strip()
+    matches = False
+    if job.source == "service" and exercise:
+        if job.code.startswith(SUBMISSION_V2_PREFIX):
+            try:
+                payload = json.loads(job.code[len(SUBMISSION_V2_PREFIX):])
+                matches = (filename.lower().endswith(".zip") and payload.get("format") == "zip_makefile"
+                           and payload.get("filename") == filename
+                           and payload.get("zip_b64") == base64.b64encode(content).decode("ascii"))
+            except (TypeError, ValueError):
+                matches = False
+        else:
+            matches = filename.lower().endswith(".c") and job.code.encode("utf-8") == content
+    if not matches:
+        raise HTTPException(status_code=409, detail="external_submission_id already belongs to a different submission")
+    return build_job_payload(db, job)
+
+
 @router.post("/submissions", status_code=202, dependencies=[Depends(require_service_key)],
              summary="Enviar una entrega desde SOFIA")
 async def service_submit(
@@ -91,15 +121,15 @@ async def service_submit(
     code_file: UploadFile = File(...),
     db: Session = Depends(get_db),
 ):
-    # Idempotencia: si SOFIA reintenta la misma entrega, devolvemos el mismo job.
+    content = await code_file.read()
     existing = db.query(models.Job).filter(models.Job.external_submission_id == external_submission_id).first()
     if existing:
-        return build_job_payload(db, existing)
+        return _existing_submission_payload(db, existing, subject_code, exercise_ref, code_file.filename, content)
 
     subject = _get_subject(db, subject_code)
     exercise = _get_exercise_by_ref(db, subject.id, exercise_ref)
     try:
-        job_code = build_job_code(exercise, code_file.filename, await code_file.read())
+        job_code = build_job_code(exercise, code_file.filename, content)
     except SubmissionError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     user = _service_user(db)
@@ -117,8 +147,10 @@ async def service_submit(
         db.commit()
     except IntegrityError:  # la misma entrega ha llegado dos veces a la vez
         db.rollback()
-        job = db.query(models.Job).filter(models.Job.external_submission_id == external_submission_id).one()
-        return build_job_payload(db, job)
+        job = db.query(models.Job).filter(models.Job.external_submission_id == external_submission_id).one_or_none()
+        if job is None:
+            raise
+        return _existing_submission_payload(db, job, subject_code, exercise_ref, code_file.filename, content)
     db.refresh(job)
     return build_job_payload(db, job)
 
