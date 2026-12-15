@@ -1,3 +1,9 @@
+# Propuesta SOFIA: trazabilidad del worker
+
+Al cargar la configuración de una evaluación, el worker conserva en el run la versión de origen, el hash de tests y un inventario mínimo de identificadores y visibilidad. Esto evita que una reimportación posterior modifique el resumen histórico. No se guarda la entrada ni la respuesta esperada en ese inventario. La versión corresponde al momento en que el worker carga el ejercicio, no al momento del envío; la concurrencia con importaciones requiere pruebas adicionales.
+
+La regresión aislada se ejecuta con `python3 dev-tools/test_sofia_result_version.py`; requiere las dependencias de la API, `httpx<0.28` compatible con Starlette y GCC. Crea una base SQLite temporal y usa ejecución local de prueba, sin necesitar el stack activo.
+
 # 🚀 Sistema Async: API + Worker + Docker
 
 Arquitectura de tres servicios persistentes (DB, API y worker) que procesan submissions de forma asíncrona. Cada job ejecuta el juez en un cuarto contenedor efímero, separado y limitado:

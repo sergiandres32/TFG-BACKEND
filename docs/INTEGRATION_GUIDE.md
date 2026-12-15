@@ -1,5 +1,11 @@
 # 🚀 Integración Judge + API: Guía completa
 
+## Propuesta de integración SOFIA
+
+La API de servicio propuesta recibe entregas en `POST /service/v1/submissions` y permite consultar su estado en `GET /service/v1/jobs/{job_id}` con `X-Api-Key`. SOFIA conserva la identidad del alumno y decide el semáforo; Jutge devuelve los resultados de ejecución.
+
+En los jobs completados, `exercise_version.source_version` y `exercise_version.tests_hash` identifican la configuración cargada por el worker. En runs anteriores que no guardaron la versión o el inventario de tests, la versión y los totales desconocidos son `null`; SOFIA debe tratar estos valores como desconocidos, no como cero. Esta propuesta requiere pruebas adicionales de integración y del despliegue antes de usarla con alumnado.
+
 ## Novedad 2026-09-05: Tipo de entrega por ejercicio
 
 Cada ejercicio publica `expected_submission_type` en `GET /exercises` y `GET /exercises/{id}`:

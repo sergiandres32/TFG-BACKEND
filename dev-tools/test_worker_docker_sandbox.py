@@ -121,6 +121,7 @@ def main() -> None:
             title="arguments",
             level=models.ExerciseLevel.beginner,
             execution_args=["7"],
+            source_version="sandbox-v1",
         )
         zip_exercise = models.Exercise(
             topic_id=topic.id,
@@ -181,6 +182,15 @@ def main() -> None:
         db.close()
 
     assert process_and_get_verdict(jobs[0]) == "AC", "C/argv/stdin job did not pass"
+    db = SessionLocal()
+    try:
+        stored_job = db.query(models.Job).filter(models.Job.id == jobs[0].id).one()
+        run = db.query(models.Run).filter(models.Run.id == stored_job.run_id).one()
+        assert run.details["source_version"] == "sandbox-v1", run.details
+        assert run.details["test_manifest"] == [{"id": "arguments-input", "hidden": True}], run.details
+        assert run.details["tests_hash"], run.details
+    finally:
+        db.close()
     assert process_and_get_verdict(jobs[1]) == "OOM", "memory stress did not produce OOM"
     assert process_and_get_verdict(jobs[2]) == "AC", "worker did not survive OOM or ZIP fixture failed"
     client = docker.from_env()
