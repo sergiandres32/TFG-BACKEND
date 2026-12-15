@@ -60,21 +60,21 @@ def build_job_payload(db, job: models.Job) -> Dict[str, Any]:
         payload.update({"status": "failed", "error": "Run not found"})
         return payload
 
-    test_cases = db.query(models.TestCase).filter(models.TestCase.exercise_id == job.exercise_id).all()
-    hidden_by_name = {tc.name: bool(tc.hidden) for tc in test_cases}
     details = run.details or {}
     results = details.get("results") or []
+    test_manifest = details.get("test_manifest")
+    hidden_by_name = {tc["id"]: bool(tc["hidden"]) for tc in test_manifest or []}
 
     tests = []
     for r in results:
         name = r.get("test_id")
-        hidden = bool(r.get("hidden", hidden_by_name.get(name, False)))
+        hidden = bool(r.get("hidden", hidden_by_name.get(name, True)))
         item = {"id": name, "hidden": hidden, "passed": bool(r.get("passed")), "reason": _reason(r)}
         if not hidden and not item["passed"] and r.get("detail"):
             item["detail"] = r["detail"]
         tests.append(item)
 
-    public_names = [tc.name for tc in test_cases if not tc.hidden]
+    public_total = sum(1 for tc in test_manifest if not tc["hidden"]) if test_manifest is not None else None
     verdict = run.verdict.value if hasattr(run.verdict, "value") else str(run.verdict)
     analysis = run.analysis_report or {}
 
@@ -86,9 +86,9 @@ def build_job_payload(db, job: models.Job) -> Dict[str, Any]:
             "warnings": details.get("compile_warnings"),
         },
         "summary": {
-            "tests_total": len(test_cases),
+            "tests_total": len(test_manifest) if test_manifest is not None else None,
             "tests_passed": sum(1 for t in tests if t["passed"]),
-            "public_total": len(public_names),
+            "public_total": public_total,
             "public_passed": sum(1 for t in tests if t["passed"] and not t["hidden"]),
         },
         "tests": tests,

@@ -452,23 +452,30 @@ def evaluate_job_submission(job_id: int, user_id: int, exercise_id: int, code: s
     tests_obj = _build_tests_obj(db, exercise_id)
     if not tests_obj.get("tests"):
         return {"error": "No test cases found", "verdict": "CE"}
+    test_manifest = [{"id": test["id"], "hidden": test["hidden"]} for test in tests_obj["tests"]]
 
     try:
         payload = _parse_submission_payload(code)
     except (ValueError, zipfile.BadZipFile) as exc:
-        return {"verdict": "CE", "passed_all": False, "results": [], "compile_error": str(exc), "duration_ms": 0}
+        return {
+            "verdict": "CE", "passed_all": False, "results": [], "compile_error": str(exc), "duration_ms": 0,
+            "tests_hash": tests_hash(tests_obj), "source_version": tests_obj.get("source_version"),
+            "test_manifest": test_manifest,
+        }
 
     execution_mode = os.getenv("JUDGE_EXECUTION_MODE", "docker").strip().lower()
     if execution_mode == "local":
         result = _evaluate_submission_payload(payload, tests_obj, timeout=timeout)
         result["tests_hash"] = tests_hash(tests_obj)
         result["source_version"] = tests_obj.get("source_version")
+        result["test_manifest"] = test_manifest
         return result
     if execution_mode != "docker":
         return {"error": f"Unsupported JUDGE_EXECUTION_MODE: {execution_mode}", "verdict": "RTE"}
     result = _run_submission_in_docker(payload, tests_obj, timeout=timeout)
     result["tests_hash"] = tests_hash(tests_obj)
     result["source_version"] = tests_obj.get("source_version")
+    result["test_manifest"] = test_manifest
     return result
 
 
@@ -522,6 +529,7 @@ def process_job(job: Job, db_session_factory):
                 "compile_warnings": judge_result.get("compile_warnings"),
                 "tests_hash": judge_result.get("tests_hash"),
                 "source_version": judge_result.get("source_version"),
+                "test_manifest": judge_result.get("test_manifest"),
             },
             outputs=judge_result.get("outputs"),
             analysis_report=judge_result.get("analysis_report"),
